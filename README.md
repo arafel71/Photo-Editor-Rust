@@ -28,13 +28,14 @@ Pour ajouter un réglage : un champ dans `DevelopSettings`, son calcul dans `ren
 
 ## Limites actuelles
 
-- Les RAW (CR2, CR3, NEF…) sont catalogués mais pas décodés.
+- Les CR2 sont affichés à partir du JPEG développé par l'appareil, pas des données du capteur : les hautes lumières brûlées ne sont pas récupérables.
+- Les autres RAW (CR3, NEF, ARW…) sont catalogués mais pas affichés.
 - Le catalogue et les réglages sont perdus à la fermeture.
 - Traitement en 8 bits sRGB, profils ICC ignorés.
 
 ## Étapes proposées
 
-1. Aperçu JPEG intégré des CR2, puis décodage RAW complet
+1. Décodage RAW complet des CR2
 2. Catalogue persistant (SQLite)
 3. Écran d'import : arborescence, vignettes, cases à cocher, progression
 4. Grille de vignettes et film fixe

@@ -13,7 +13,7 @@ publish = false
 photo-core = { path = "crates/photo-core" }
 photo-catalog = { path = "crates/photo-catalog" }
 eframe = "0.38.1"
-image = "0.25.10"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "tiff"] }
 rayon = "1"
 rfd = "0.18.0"
 
@@ -29,6 +29,8 @@ debug = false
 [profile.dev.package.photo-core]
 opt-level = 3
 [profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.zune-core]
 opt-level = 3
 [profile.dev.package.zune-jpeg]
 opt-level = 3

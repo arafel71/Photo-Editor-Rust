@@ -1,5 +1,6 @@
 //! Moteur image. Ne dépend ni de l'interface ni du catalogue.
 
+mod cr2;
 mod decode;
 mod develop;
 mod format;
