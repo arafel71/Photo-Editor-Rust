@@ -5,9 +5,9 @@ use std::path::Path;
 pub enum PhotoFormat {
     /// JPEG, PNG ou TIFF : décodable dès maintenant.
     Standard,
-    /// Brut Canon : affiché grâce à son aperçu JPEG intégré.
+    /// Brut Canon, avec un aperçu JPEG intégré utilisable en secours.
     Cr2,
-    /// Autre fichier brut : catalogué, mais pas encore affichable.
+    /// Autre fichier brut.
     Raw,
 }
 

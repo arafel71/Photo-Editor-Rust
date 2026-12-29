@@ -18,7 +18,7 @@ Prérequis : Rust stable (`x86_64-pc-windows-msvc`) et les Build Tools C++ de Vi
 
 | Crate | Rôle | Dépend de |
 |---|---|---|
-| `photo-core` | Décodage et rendu des réglages | – |
+| `photo-core` | Décodage, développement RAW et rendu des réglages | – |
 | `photo-catalog` | Photos référencées, réglages, parcours des dossiers | `photo-core` |
 | `photo-app` | Interface egui, tâches en arrière-plan | les deux |
 
@@ -28,14 +28,14 @@ Pour ajouter un réglage : un champ dans `DevelopSettings`, son calcul dans `ren
 
 ## Limites actuelles
 
-- Les CR2 sont affichés à partir du JPEG développé par l'appareil, pas des données du capteur : les hautes lumières brûlées ne sont pas récupérables.
-- Les autres RAW (CR3, NEF, ARW…) sont catalogués mais pas affichés.
+- RAW : seuls les capteurs Bayer sont développés (pas de X-Trans, sRAW ni monochrome). Le rendu est ajusté et vérifié sur des CR2 de Canon EOS 5D Mark IV ; les autres formats (CR3, NEF, ARW…) n'ont pas été testés.
+- L'aperçu RAW est calculé en demi-définition (un pixel par bloc de 2×2 photosites), sans réduction du bruit ni correction d'objectif.
 - Le catalogue et les réglages sont perdus à la fermeture.
-- Traitement en 8 bits sRGB, profils ICC ignorés.
+- JPEG, PNG et TIFF lus en 8 bits sRGB, profils ICC ignorés.
 
 ## Étapes proposées
 
-1. Décodage RAW complet des CR2
+1. Dématriçage pleine définition, pour le zoom à 100 % et l'export
 2. Catalogue persistant (SQLite)
 3. Écran d'import : arborescence, vignettes, cases à cocher, progression
 4. Grille de vignettes et film fixe
@@ -45,4 +45,4 @@ Pour ajouter un réglage : un champ dans `DevelopSettings`, son calcul dans `ren
 
 ## Licence
 
-Apache 2.0, voir [LICENSE](LICENSE).
+Apache 2.0, voir [LICENSE](LICENSE). Le décodage RAW utilise [rawler](https://github.com/dnglab/dnglab), sous LGPL 2.1 : cette licence s'applique aussi à la distribution de l'exécutable.

@@ -2,7 +2,7 @@ use std::{io, path::PathBuf};
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use photo_catalog::{Catalog, PhotoId, ScanResult, scan_folder};
-use photo_core::{DecodeError, DevelopSettings, LinearImage, load_preview, render};
+use photo_core::{DecodeError, DevelopSettings, LinearImage, LoadedPhoto, load_preview, render};
 
 use crate::task::{Poll, Task};
 
@@ -13,13 +13,14 @@ const IMPORT_SHORTCUT: KeyboardShortcut =
 /// Aperçu de la photo sélectionnée.
 enum Preview {
     Empty,
-    Loading(PhotoId, Task<Result<LinearImage, DecodeError>>),
+    Loading(PhotoId, Task<Result<LoadedPhoto, DecodeError>>),
     Ready(PhotoId, Box<ReadyPreview>),
     Failed(PhotoId, String),
 }
 
 struct ReadyPreview {
     source: LinearImage,
+    warning: Option<String>,
     texture: egui::TextureHandle,
     /// Réglages utilisés pour la texture actuelle.
     rendered_with: DevelopSettings,
@@ -103,17 +104,18 @@ impl PhotoApp {
                 Poll::Pending => return,
                 Poll::Crashed => Preview::Failed(id, "le décodeur s'est interrompu".to_owned()),
                 Poll::Done(Err(e)) => Preview::Failed(id, e.to_string()),
-                Poll::Done(Ok(source)) => {
+                Poll::Done(Ok(LoadedPhoto { image, warning })) => {
                     let settings = self.catalog.photo(id).settings;
                     let texture = ctx.load_texture(
                         "preview",
-                        render_color_image(&source, &settings),
+                        render_color_image(&image, &settings),
                         egui::TextureOptions::LINEAR,
                     );
                     Preview::Ready(
                         id,
                         Box::new(ReadyPreview {
-                            source,
+                            source: image,
+                            warning,
                             texture,
                             rendered_with: settings,
                         }),
@@ -206,7 +208,14 @@ impl PhotoApp {
             ui.weak("Aucune photo sélectionnée");
             return;
         };
-        let ready = matches!(&self.preview, Preview::Ready(current, _) if *current == id);
+        let ready = match &self.preview {
+            Preview::Ready(current, preview) if *current == id => Some(preview),
+            _ => None,
+        };
+        if let Some(warning) = ready.and_then(|preview| preview.warning.as_ref()) {
+            ui.colored_label(ui.visuals().warn_fg_color, warning);
+        }
+        let ready = ready.is_some();
         let settings = &mut self.catalog.photo_mut(id).settings;
         ui.add_enabled_ui(ready, |ui| {
             ui.label("Exposition");
