@@ -1,0 +1,17 @@
+[package]
+name = "photo-app"
+description = "Application de bureau"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "editeur-photo"
+path = "src/main.rs"
+
+[dependencies]
+photo-core.workspace = true
+photo-catalog.workspace = true
+eframe.workspace = true
+rfd.workspace = true

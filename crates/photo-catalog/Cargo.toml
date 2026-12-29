@@ -1,0 +1,10 @@
+[package]
+name = "photo-catalog"
+description = "Catalogue : photos référencées et leurs réglages"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+photo-core.workspace = true
