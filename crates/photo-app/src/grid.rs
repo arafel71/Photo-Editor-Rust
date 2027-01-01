@@ -1,24 +1,30 @@
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, TextStyle, WidgetInfo};
-use photo_catalog::{Catalog, PhotoId};
 
-use crate::thumbnails::{Thumbnail, Thumbnails};
+use crate::thumbnails::Thumbnail;
 
 const CELL_SIZE: egui::Vec2 = egui::vec2(190.0, 180.0);
 const PADDING: f32 = 10.0;
 const CAPTION_HEIGHT: f32 = 20.0;
 
-/// Ce que l'utilisateur vient de faire dans la grille.
+/// Ce que l'utilisateur vient de faire, avec la position de la photo.
 pub enum GridAction {
-    Select(PhotoId),
-    Open(PhotoId),
+    Select(usize),
+    Open(usize),
 }
 
-/// Grille de vignettes. Seules les lignes visibles sont dessinées.
+pub struct GridItem {
+    pub name: String,
+    pub selected: bool,
+    pub thumbnail: Thumbnail,
+}
+
+/// Grille de vignettes. Seules les lignes visibles sont dessinées : `item`
+/// n'est appelé que pour elles.
 pub fn show(
     ui: &mut egui::Ui,
-    catalog: &Catalog,
-    thumbnails: &mut Thumbnails,
-    selected: Option<PhotoId>,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    count: usize,
+    mut item: impl FnMut(&egui::Context, usize) -> GridItem,
 ) -> Option<GridAction> {
     let mut action = None;
     ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
@@ -26,38 +32,34 @@ pub fn show(
     let width = ui.available_width() - ui.spacing().scroll.allocated_width();
     let columns = (((width + gap) / (CELL_SIZE.x + gap)) as usize).max(1);
 
-    egui::ScrollArea::vertical().auto_shrink(false).show_rows(
-        ui,
-        CELL_SIZE.y,
-        catalog.len().div_ceil(columns),
-        |ui, rows| {
+    egui::ScrollArea::vertical()
+        .id_salt(id_salt)
+        .auto_shrink(false)
+        .show_rows(ui, CELL_SIZE.y, count.div_ceil(columns), |ui, rows| {
             for row in rows {
                 ui.horizontal(|ui| {
-                    for id in (row * columns..(row + 1) * columns).filter_map(|i| catalog.id_at(i))
-                    {
-                        let response = cell(ui, catalog, thumbnails, id, selected == Some(id));
+                    for index in row * columns..((row + 1) * columns).min(count) {
+                        let item = item(ui.ctx(), index);
+                        let response = cell(ui, item);
                         if response.double_clicked() {
-                            action = Some(GridAction::Open(id));
+                            action = Some(GridAction::Open(index));
                         } else if response.clicked() {
-                            action = Some(GridAction::Select(id));
+                            action = Some(GridAction::Select(index));
                         }
                     }
                 });
             }
-        },
-    );
+        });
     action
 }
 
-fn cell(
-    ui: &mut egui::Ui,
-    catalog: &Catalog,
-    thumbnails: &mut Thumbnails,
-    id: PhotoId,
-    selected: bool,
-) -> egui::Response {
+fn cell(ui: &mut egui::Ui, item: GridItem) -> egui::Response {
+    let GridItem {
+        name,
+        selected,
+        thumbnail,
+    } = item;
     let (rect, response) = ui.allocate_exact_size(CELL_SIZE, Sense::click());
-    let name = catalog.photo(id).file_name();
     response
         .widget_info(|| WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, &name));
 
@@ -75,7 +77,7 @@ fn cell(
 
     let mut frame = rect.shrink(PADDING);
     frame.max.y -= CAPTION_HEIGHT;
-    let message = match thumbnails.get(ui.ctx(), catalog, id) {
+    let message = match thumbnail {
         Thumbnail::Ready(texture) => {
             let size = texture.resolution_vec2();
             // Une petite photo n'est pas agrandie.
