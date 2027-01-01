@@ -28,10 +28,11 @@ Pour ajouter un réglage : un champ dans `DevelopSettings`, son calcul dans `ren
 
 ## Catalogue
 
-Les photos importées et leurs réglages sont enregistrés automatiquement dans `%LOCALAPPDATA%\editeur-photo\catalogue.db`. Pour utiliser un autre fichier, définir la variable d'environnement `EDITEUR_PHOTO_CATALOGUE`.
+Les photos importées et leurs réglages sont enregistrés automatiquement dans `%LOCALAPPDATA%\editeur-photo\catalogue.db`. Les vignettes, créées en arrière-plan à l'import, y sont aussi conservées. Pour utiliser un autre fichier, définir la variable d'environnement `EDITEUR_PHOTO_CATALOGUE`.
 
 ## Limites actuelles
 
+- Les vignettes montrent la photo d'origine, sans les réglages appliqués.
 - RAW : seuls les capteurs Bayer sont développés (pas de X-Trans, sRAW ni monochrome). Le rendu est ajusté et vérifié sur des CR2 de Canon EOS 5D Mark IV ; les autres formats (CR3, NEF, ARW…) n'ont pas été testés.
 - L'aperçu RAW est calculé en demi-définition (un pixel par bloc de 2×2 photosites), sans réduction du bruit ni correction d'objectif.
 - Une photo déplacée ou renommée hors du logiciel n'est plus retrouvée, et rien ne permet encore de retirer une photo du catalogue.
@@ -40,8 +41,8 @@ Les photos importées et leurs réglages sont enregistrés automatiquement dans 
 ## Étapes proposées
 
 1. Dématriçage pleine définition, pour le zoom à 100 % et l'export
-2. Écran d'import : arborescence, vignettes, cases à cocher, progression
-3. Grille de vignettes et film fixe
+2. Écran d'import : arborescence, cases à cocher, progression
+3. Film fixe
 4. Histogramme, balance des blancs, hautes lumières et ombres
 5. Export JPEG/TIFF en pleine résolution
 6. Rendu sur GPU (wgpu)
