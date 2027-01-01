@@ -1,4 +1,4 @@
-use image::RgbImage;
+use image::{Rgb32FImage, RgbImage};
 use rayon::prelude::*;
 
 /// Réglages de développement. La valeur par défaut laisse l'image intacte.
@@ -12,8 +12,36 @@ pub struct DevelopSettings {
     pub saturation: f32,
 }
 
+/// Passage de la lumière mesurée à l'écran, appliqué après les réglages.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ToneCurve {
+    /// Image déjà développée (JPEG…) : rien à faire.
+    None,
+    /// Données de capteur.
+    Camera,
+}
+
+impl ToneCurve {
+    /// Courbe en S ajustée sur les JPEG d'un Canon EOS 5D Mark IV. Elle
+    /// comprime les hautes lumières au lieu de les couper à 1.
+    fn apply(self, light: f32) -> f32 {
+        const MIDPOINT: f32 = 0.231;
+        const CONTRAST: f32 = 1.6;
+        const WHITE: f32 = 1.04;
+        match self {
+            Self::None => light,
+            Self::Camera => {
+                let x = (light / MIDPOINT).powf(CONTRAST);
+                WHITE * x / (1.0 + x)
+            }
+        }
+    }
+}
+
 /// Image source en RVB linéaire (proportionnel à la lumière), jamais modifiée.
+/// Pour un RAW, les hautes lumières peuvent dépasser 1.
 pub struct LinearImage {
+    tone: ToneCurve,
     width: usize,
     height: usize,
     pixels: Vec<[f32; 3]>,
@@ -23,12 +51,24 @@ impl LinearImage {
     pub fn from_srgb8(image: &RgbImage) -> Self {
         let lut: [f32; 256] = std::array::from_fn(|i| srgb_to_linear(i as f32 / 255.0));
         Self {
+            tone: ToneCurve::None,
             width: image.width() as usize,
             height: image.height() as usize,
             pixels: image
                 .pixels()
                 .map(|p| p.0.map(|channel| lut[channel as usize]))
                 .collect(),
+        }
+    }
+}
+
+impl LinearImage {
+    pub(crate) fn from_linear(image: &Rgb32FImage, tone: ToneCurve) -> Self {
+        Self {
+            tone,
+            width: image.width() as usize,
+            height: image.height() as usize,
+            pixels: image.pixels().map(|p| p.0).collect(),
         }
     }
 }
@@ -55,9 +95,10 @@ pub fn render(source: &LinearImage, settings: &DevelopSettings) -> RenderedImage
             let exposed = pixel.map(|c| c * gain);
             let luma = 0.2126 * exposed[0] + 0.7152 * exposed[1] + 0.0722 * exposed[2];
             for (out, c) in out.iter_mut().zip(exposed) {
-                let saturated = (luma + (c - luma) * saturation).clamp(0.0, 1.0);
+                let saturated = (luma + (c - luma) * saturation).max(0.0);
+                let toned = source.tone.apply(saturated).min(1.0);
                 // En espace perceptuel : contraste autour du gris moyen.
-                let value = (linear_to_srgb(saturated) - 0.5) * contrast + 0.5;
+                let value = (linear_to_srgb(toned) - 0.5) * contrast + 0.5;
                 *out = (value.clamp(0.0, 1.0) * 255.0).round() as u8;
             }
         });
@@ -121,6 +162,23 @@ mod tests {
         };
         let out = develop([200, 80, 30], settings);
         assert!(out[0] == out[1] && out[1] == out[2], "{out:?}");
+    }
+
+    #[test]
+    fn lowering_exposure_recovers_raw_highlights() {
+        let tones = |tone, exposure| {
+            let image = Rgb32FImage::from_fn(2, 1, |x, _| image::Rgb([1.0 + x as f32; 3]));
+            let settings = DevelopSettings {
+                exposure,
+                ..Default::default()
+            };
+            let rgb = render(&LinearImage::from_linear(&image, tone), &settings).rgb;
+            (rgb[0], rgb[3])
+        };
+        let (bright, brighter) = tones(ToneCurve::Camera, -2.0);
+        assert!(brighter > bright + 20, "{bright} {brighter}");
+        // Sans réglage, un blanc de capteur reste blanc à l'écran.
+        assert!(tones(ToneCurve::Camera, 0.0).1 >= 250);
     }
 
     #[test]
