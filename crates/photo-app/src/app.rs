@@ -1,41 +1,31 @@
-use std::{io, path::PathBuf};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use photo_catalog::{Catalog, CatalogError, PhotoId, ScanResult, scan_folder};
-use photo_core::{DecodeError, DevelopSettings, LinearImage, LoadedPhoto, load_preview, render};
+use photo_core::DevelopSettings;
 
 use crate::{
-    grid::{self, GridAction},
+    explorer::Explorer,
+    grid::{self, GridAction, GridItem},
+    preview::Preview,
     task::{Poll, Task},
-    thumbnails::Thumbnails,
+    thumbnails::{CatalogThumbnails, Thumbnail},
 };
 
-const PREVIEW_MAX_SIDE: u32 = 1600;
 const IMPORT_SHORTCUT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::CTRL.plus(Modifiers::SHIFT), Key::I);
 
 #[derive(Clone, Copy, PartialEq)]
 enum View {
+    /// Dossiers du disque.
+    Explorer,
     /// Grille de vignettes.
     Library,
     /// Une photo et ses réglages.
     Develop,
-}
-
-/// Aperçu de la photo sélectionnée.
-enum Preview {
-    Empty,
-    Loading(PhotoId, Task<Result<LoadedPhoto, DecodeError>>),
-    Ready(PhotoId, Box<ReadyPreview>),
-    Failed(PhotoId, String),
-}
-
-struct ReadyPreview {
-    source: LinearImage,
-    warning: Option<String>,
-    texture: egui::TextureHandle,
-    /// Réglages utilisés pour la texture actuelle.
-    rendered_with: DevelopSettings,
 }
 
 pub struct PhotoApp {
@@ -45,7 +35,8 @@ pub struct PhotoApp {
     /// Évite de réessayer en boucle une sauvegarde qui échoue.
     save_failed: bool,
     view: View,
-    thumbnails: Thumbnails,
+    thumbnails: CatalogThumbnails,
+    explorer: Explorer,
     selected: Option<PhotoId>,
     preview: Preview,
     import: Option<Task<io::Result<ScanResult>>>,
@@ -70,8 +61,9 @@ impl PhotoApp {
             catalog_error,
             save_failed: false,
             view: View::Library,
-            thumbnails: Thumbnails::default(),
-            preview: Preview::Empty,
+            thumbnails: CatalogThumbnails::default(),
+            explorer: Explorer::default(),
+            preview: Preview::default(),
             import: None,
             status: "Prêt".to_owned(),
         };
@@ -148,59 +140,6 @@ impl PhotoApp {
         }
     }
 
-    /// Fait avancer le chargement, puis recalcule le rendu si nécessaire.
-    fn update_preview(&mut self, ctx: &egui::Context) {
-        if let Preview::Loading(id, task) = &self.preview {
-            let id = *id;
-            self.preview = match task.poll() {
-                // Un seul décodage à la fois : on laisse finir celui en cours
-                // même si la sélection a changé entre-temps.
-                Poll::Pending => return,
-                Poll::Crashed => Preview::Failed(id, "le décodeur s'est interrompu".to_owned()),
-                Poll::Done(Err(e)) => Preview::Failed(id, e.to_string()),
-                Poll::Done(Ok(LoadedPhoto { image, warning })) => {
-                    let settings = self.catalog.photo(id).settings;
-                    let texture = ctx.load_texture(
-                        "preview",
-                        render_color_image(&image, &settings),
-                        egui::TextureOptions::LINEAR,
-                    );
-                    Preview::Ready(
-                        id,
-                        Box::new(ReadyPreview {
-                            source: image,
-                            warning,
-                            texture,
-                            rendered_with: settings,
-                        }),
-                    )
-                }
-            };
-        }
-
-        let Some(selected) = self.selected else {
-            return;
-        };
-        let current = match &self.preview {
-            Preview::Empty => None,
-            Preview::Loading(id, _) | Preview::Ready(id, _) | Preview::Failed(id, _) => Some(*id),
-        };
-        if current != Some(selected) {
-            let path = self.catalog.photo(selected).path.clone();
-            let task = Task::spawn(ctx, move || load_preview(&path, PREVIEW_MAX_SIDE));
-            self.preview = Preview::Loading(selected, task);
-        } else if let Preview::Ready(_, preview) = &mut self.preview {
-            let settings = self.catalog.photo(selected).settings;
-            if preview.rendered_with != settings {
-                preview.texture.set(
-                    render_color_image(&preview.source, &settings),
-                    egui::TextureOptions::LINEAR,
-                );
-                preview.rendered_with = settings;
-            }
-        }
-    }
-
     fn menu_bar(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("Fichier", |ui| {
@@ -216,6 +155,8 @@ impl PhotoApp {
                 }
             });
             ui.separator();
+            ui.selectable_value(&mut self.view, View::Explorer, "Explorateur")
+                .on_hover_text("Touche E");
             ui.selectable_value(&mut self.view, View::Library, "Bibliothèque")
                 .on_hover_text("Touche G");
             ui.selectable_value(&mut self.view, View::Develop, "Développement")
@@ -242,7 +183,13 @@ impl PhotoApp {
         });
     }
 
-    fn library_panel(&mut self, ui: &mut egui::Ui) {
+    fn catalog_panel(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::left("library")
+            .default_size(240.0)
+            .show(ui, |ui| self.photo_list(ui));
+    }
+
+    fn photo_list(&mut self, ui: &mut egui::Ui) {
         ui.heading("Catalogue");
         ui.separator();
         let row_height = ui.spacing().interact_size.y;
@@ -274,15 +221,12 @@ impl PhotoApp {
             ui.weak("Aucune photo sélectionnée");
             return;
         };
-        let ready = match &self.preview {
-            Preview::Ready(current, preview) if *current == id => Some(preview),
-            _ => None,
-        };
-        if let Some(warning) = ready.and_then(|preview| preview.warning.as_ref()) {
+        let photo = self.catalog.photo(id);
+        if let Some(warning) = self.preview.warning(&photo.path) {
             ui.colored_label(ui.visuals().warn_fg_color, warning);
         }
-        let ready = ready.is_some();
-        let mut settings = self.catalog.photo(id).settings;
+        let ready = self.preview.is_ready(&photo.path);
+        let mut settings = photo.settings;
         ui.add_enabled_ui(ready, |ui| {
             ui.label("Exposition");
             ui.add(egui::Slider::new(&mut settings.exposure, -5.0..=5.0).fixed_decimals(2));
@@ -308,22 +252,34 @@ impl PhotoApp {
             });
             return;
         }
-        match grid::show(ui, &self.catalog, &mut self.thumbnails, self.selected) {
-            Some(GridAction::Select(id)) => self.selected = Some(id),
-            Some(GridAction::Open(id)) => {
-                self.selected = Some(id);
+        let (catalog, thumbnails) = (&self.catalog, &mut self.thumbnails);
+        let action = grid::show(ui, "library", catalog.len(), |ctx, index| {
+            let id = catalog.id_at(index).expect("position dans le catalogue");
+            GridItem {
+                name: catalog.photo(id).file_name(),
+                selected: self.selected == Some(id),
+                thumbnail: thumbnails.get(ctx, catalog, id),
+            }
+        });
+        match action {
+            Some(GridAction::Select(index)) => self.selected = catalog.id_at(index),
+            Some(GridAction::Open(index)) => {
+                self.selected = catalog.id_at(index);
                 self.view = View::Develop;
             }
             None => {}
         }
     }
 
-    /// Mêmes touches que Lightroom : G pour la grille, D pour développer.
+    /// E pour l'explorateur et, comme dans Lightroom, G pour la grille, D pour développer.
     fn handle_view_keys(&mut self, ctx: &egui::Context) {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
         ctx.input_mut(|input| {
+            if input.consume_key(Modifiers::NONE, Key::E) {
+                self.view = View::Explorer;
+            }
             if input.consume_key(Modifiers::NONE, Key::G) {
                 self.view = View::Library;
             }
@@ -333,22 +289,86 @@ impl PhotoApp {
         });
     }
 
-    fn photo_view(&self, ui: &mut egui::Ui) {
-        ui.centered_and_justified(|ui| match (&self.preview, self.selected) {
-            (_, None) => {
+    fn photo_view(&mut self, ui: &mut egui::Ui) {
+        let Some(id) = self.selected else {
+            ui.centered_and_justified(|ui| {
                 ui.label("Aucune photo sélectionnée.\nFichier > Importer des photos…");
+            });
+            return;
+        };
+        let placeholder = match self.thumbnails.get(ui.ctx(), &self.catalog, id) {
+            Thumbnail::Ready(texture) => Some(texture),
+            _ => None,
+        };
+        let photo = self.catalog.photo(id);
+        self.preview.update(ui.ctx(), &photo.path, photo.settings);
+        self.preview.show(ui, &photo.path, placeholder.as_ref());
+    }
+
+    fn explorer_view(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let current = self
+            .selected
+            .map(|id| self.catalog.photo(id).path.as_path());
+        self.explorer.open(&ctx, &self.catalog, current);
+
+        egui::Panel::left("explorer_tree")
+            .default_size(280.0)
+            .show(ui, |ui| self.explorer.tree(ui, &self.catalog));
+        let height = ui.available_height();
+        egui::Panel::top("explorer_photo")
+            .resizable(true)
+            .default_size(height * 0.5)
+            .size_range(100.0..=(height - 120.0).max(100.0))
+            .show(ui, |ui| self.explorer_photo(ui));
+        egui::CentralPanel::default().show(ui, |ui| self.explorer_folder(ui));
+    }
+
+    /// Photo sélectionnée, avec ses réglages si elle est au catalogue.
+    fn explorer_photo(&mut self, ui: &mut egui::Ui) {
+        let placeholder =
+            self.explorer
+                .photo_thumbnail(ui.ctx(), &self.catalog, &mut self.thumbnails);
+        let Some(path) = self.explorer.photo() else {
+            ui.centered_and_justified(|ui| ui.label("Aucune photo sélectionnée"));
+            return;
+        };
+        let id = self.catalog.id_of(path);
+        let settings = id.map(|id| self.catalog.photo(id).settings);
+        self.preview
+            .update(ui.ctx(), path, settings.unwrap_or_default());
+        self.preview.show(ui, path, placeholder.as_ref());
+        // Passer ensuite en développement ouvre cette même photo.
+        if id.is_some() {
+            self.selected = id;
+        }
+    }
+
+    /// Dossier affiché et vignettes de ses photos.
+    fn explorer_folder(&mut self, ui: &mut egui::Ui) {
+        if let Some(folder) = self.explorer.folder().map(Path::to_owned) {
+            ui.horizontal(|ui| {
+                let import = ui
+                    .add_enabled(self.import.is_none(), egui::Button::new("Importer"))
+                    .on_hover_text("Ajoute ce dossier et ses sous-dossiers au catalogue");
+                if import.clicked() {
+                    self.start_import(ui.ctx(), folder.clone());
+                }
+                ui.add(egui::Label::new(folder.display().to_string()).truncate());
+            });
+        }
+        let opened = self.explorer.grid(ui, &self.catalog, &mut self.thumbnails);
+        if let Some(path) = opened {
+            match self.catalog.id_of(&path) {
+                Some(id) => {
+                    self.selected = Some(id);
+                    self.view = View::Develop;
+                }
+                None => {
+                    self.status = "Importez ce dossier pour développer cette photo".to_owned();
+                }
             }
-            (Preview::Ready(id, preview), Some(selected)) if *id == selected => {
-                ui.add(egui::Image::new(&preview.texture).shrink_to_fit());
-            }
-            (Preview::Failed(id, message), Some(selected)) if *id == selected => {
-                let name = self.catalog.photo(selected).file_name();
-                ui.label(format!("{name}\n{message}"));
-            }
-            _ => {
-                ui.label("Chargement…");
-            }
-        });
+        }
     }
 }
 
@@ -363,6 +383,7 @@ impl eframe::App for PhotoApp {
             self.status = format!("Vignettes non enregistrées : {e}");
         }
 
+        self.explorer.update(&ctx, &self.catalog);
         self.handle_view_keys(&ctx);
 
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui, frame));
@@ -375,19 +396,18 @@ impl eframe::App for PhotoApp {
             });
         }
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        egui::Panel::left("library")
-            .default_size(240.0)
-            .show(ui, |ui| self.library_panel(ui));
         match self.view {
+            View::Explorer => self.explorer_view(ui),
             View::Library => {
+                self.catalog_panel(ui);
                 egui::CentralPanel::default().show(ui, |ui| self.photo_grid(ui));
             }
             View::Develop => {
+                self.catalog_panel(ui);
                 egui::Panel::right("develop")
                     .default_size(260.0)
                     .show(ui, |ui| self.develop_panel(ui));
-                // Après les panneaux : la sélection et les réglages sont à jour.
-                self.update_preview(&ctx);
+                // En dernier : la sélection et les réglages sont à jour.
                 egui::CentralPanel::default().show(ui, |ui| self.photo_view(ui));
             }
         }
@@ -413,9 +433,4 @@ fn open_catalog() -> Result<Catalog, CatalogError> {
             .join("catalogue.db"),
     };
     Catalog::open(&file)
-}
-
-fn render_color_image(source: &LinearImage, settings: &DevelopSettings) -> egui::ColorImage {
-    let image = render(source, settings);
-    egui::ColorImage::from_rgb([image.width, image.height], &image.rgb)
 }

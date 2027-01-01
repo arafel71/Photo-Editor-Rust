@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     fmt,
     path::{Path, PathBuf},
 };
@@ -76,7 +76,7 @@ impl Photo {
 pub struct Catalog {
     database: Connection,
     photos: Vec<Photo>,
-    known_paths: HashSet<PathBuf>,
+    ids: HashMap<PathBuf, PhotoId>,
     /// Photos dont les réglages ne sont pas encore enregistrés.
     unsaved: BTreeSet<usize>,
 }
@@ -125,7 +125,7 @@ impl Catalog {
             }
         }
         Ok(Self {
-            known_paths: photos.iter().map(|photo| photo.path.clone()).collect(),
+            ids: ids_from(&photos, 0).collect(),
             database,
             photos,
             unsaved: BTreeSet::new(),
@@ -149,7 +149,7 @@ impl Catalog {
             for path in paths {
                 // Les chemins non Unicode sont déjà écartés par `scan_folder`.
                 let Some(text) = path.to_str() else { continue };
-                if self.known_paths.contains(&path) || !added_paths.insert(path.clone()) {
+                if self.ids.contains_key(&path) || !added_paths.insert(path.clone()) {
                     continue;
                 }
                 let (row_id, settings): (i64, String) = insert
@@ -167,8 +167,8 @@ impl Catalog {
         transaction.commit()?;
 
         let count = added.len();
+        self.ids.extend(ids_from(&added, self.photos.len()));
         self.photos.append(&mut added);
-        self.known_paths.extend(added_paths);
         Ok(count)
     }
 
@@ -259,9 +259,20 @@ impl Catalog {
         (index < self.photos.len()).then_some(PhotoId(index))
     }
 
+    /// Cherche une photo par son chemin absolu.
+    pub fn id_of(&self, path: &Path) -> Option<PhotoId> {
+        self.ids.get(path).copied()
+    }
+
     pub fn photo(&self, id: PhotoId) -> &Photo {
         &self.photos[id.0]
     }
+}
+
+/// Identifiants de photos dont la première est à la position `start`.
+fn ids_from(photos: &[Photo], start: usize) -> impl Iterator<Item = (PathBuf, PhotoId)> {
+    let photos = photos.iter().enumerate();
+    photos.map(move |(index, photo)| (photo.path.clone(), PhotoId(start + index)))
 }
 
 /// Crée les tables d'un nouveau fichier, ou met à jour celles d'un ancien.
@@ -338,6 +349,11 @@ mod tests {
         assert_eq!(add(&mut catalog, ["b.jpg", "c.jpg"]), 1);
         assert_eq!(add(&mut catalog, ["d.jpg", "d.jpg"]), 1);
         assert_eq!(catalog.len(), 4);
+        for index in 0..4 {
+            let id = PhotoId(index);
+            assert_eq!(catalog.id_of(&catalog.photo(id).path), Some(id));
+        }
+        assert_eq!(catalog.id_of(Path::new("z.jpg")), None);
     }
 
     #[test]

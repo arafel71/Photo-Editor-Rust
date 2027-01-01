@@ -26,6 +26,12 @@ Les fichiers d'origine ne sont jamais modifiés : l'image affichée est recalcul
 
 Pour ajouter un réglage : un champ dans `DevelopSettings`, son calcul dans `render` (`photo-core/src/develop.rs`), un curseur dans `develop_panel` (`photo-app/src/app.rs`).
 
+## Vues
+
+- **Explorateur** (E) : arborescence des dossiers, photo sélectionnée et vignettes du dossier. Parcourir un dossier n'ajoute rien au catalogue ; le bouton « Importer » le fait.
+- **Bibliothèque** (G) : vignettes de tout le catalogue.
+- **Développement** (D) : réglages de la photo sélectionnée.
+
 ## Catalogue
 
 Les photos importées et leurs réglages sont enregistrés automatiquement dans `%LOCALAPPDATA%\editeur-photo\catalogue.db`. Les vignettes, créées en arrière-plan à l'import, y sont aussi conservées. Pour utiliser un autre fichier, définir la variable d'environnement `EDITEUR_PHOTO_CATALOGUE`.
