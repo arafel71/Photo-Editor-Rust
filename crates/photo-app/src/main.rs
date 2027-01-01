@@ -18,6 +18,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Éditeur photo",
         options,
-        Box::new(|cc| Ok(Box::new(app::PhotoApp::new(cc, initial_folder)))),
+        Box::new(|cc| Ok(Box::new(app::PhotoApp::new(cc, initial_folder)?))),
     )
 }

@@ -10,3 +10,4 @@ publish.workspace = true
 image.workspace = true
 rawler.workspace = true
 rayon.workspace = true
+serde.workspace = true

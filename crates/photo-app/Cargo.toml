@@ -13,5 +13,6 @@ path = "src/main.rs"
 [dependencies]
 photo-core.workspace = true
 photo-catalog.workspace = true
+dirs.workspace = true
 eframe.workspace = true
 rfd.workspace = true
