@@ -15,6 +15,7 @@ photo-catalog = { path = "crates/photo-catalog" }
 dirs = "7.0.0"
 eframe = "0.38.1"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "tiff"] }
+jpeg-decoder = { version = "0.3.2", default-features = false }
 rawler = "0.8.0"
 rayon = "1"
 rfd = "0.18.0"
@@ -46,6 +47,8 @@ opt-level = 3
 [profile.dev.package.miniz_oxide]
 opt-level = 3
 [profile.dev.package.tiff]
+opt-level = 3
+[profile.dev.package.jpeg-decoder]
 opt-level = 3
 [profile.dev.package.rawler]
 opt-level = 3

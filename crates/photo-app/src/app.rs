@@ -4,11 +4,23 @@ use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use photo_catalog::{Catalog, CatalogError, PhotoId, ScanResult, scan_folder};
 use photo_core::{DecodeError, DevelopSettings, LinearImage, LoadedPhoto, load_preview, render};
 
-use crate::task::{Poll, Task};
+use crate::{
+    grid::{self, GridAction},
+    task::{Poll, Task},
+    thumbnails::Thumbnails,
+};
 
 const PREVIEW_MAX_SIDE: u32 = 1600;
 const IMPORT_SHORTCUT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::CTRL.plus(Modifiers::SHIFT), Key::I);
+
+#[derive(Clone, Copy, PartialEq)]
+enum View {
+    /// Grille de vignettes.
+    Library,
+    /// Une photo et ses réglages.
+    Develop,
+}
 
 /// Aperçu de la photo sélectionnée.
 enum Preview {
@@ -32,6 +44,8 @@ pub struct PhotoApp {
     catalog_error: Option<String>,
     /// Évite de réessayer en boucle une sauvegarde qui échoue.
     save_failed: bool,
+    view: View,
+    thumbnails: Thumbnails,
     selected: Option<PhotoId>,
     preview: Preview,
     import: Option<Task<io::Result<ScanResult>>>,
@@ -55,10 +69,14 @@ impl PhotoApp {
             catalog,
             catalog_error,
             save_failed: false,
+            view: View::Library,
+            thumbnails: Thumbnails::default(),
             preview: Preview::Empty,
             import: None,
             status: "Prêt".to_owned(),
         };
+        // Reprend aussi une création interrompue par la fermeture.
+        app.thumbnails.generate_missing(&cc.egui_ctx, &app.catalog);
         if let Some(folder) = initial_folder {
             app.start_import(&cc.egui_ctx, folder);
         }
@@ -83,7 +101,7 @@ impl PhotoApp {
         self.import = Some(Task::spawn(ctx, move || scan_folder(&folder)));
     }
 
-    fn poll_import(&mut self) {
+    fn poll_import(&mut self, ctx: &egui::Context) {
         let Some(task) = &self.import else { return };
         self.status = match task.poll() {
             Poll::Pending => return,
@@ -94,6 +112,9 @@ impl PhotoApp {
                 match self.catalog.add(scan.photos) {
                     Err(e) => format!("Import impossible : {e}"),
                     Ok(added) => {
+                        if added > 0 {
+                            self.thumbnails.generate_missing(ctx, &self.catalog);
+                        }
                         let mut status = format!("{added} photo(s) ajoutée(s)");
                         if found > added {
                             status += &format!(", {} déjà présente(s)", found - added);
@@ -194,6 +215,11 @@ impl PhotoApp {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
+            ui.separator();
+            ui.selectable_value(&mut self.view, View::Library, "Bibliothèque")
+                .on_hover_text("Touche G");
+            ui.selectable_value(&mut self.view, View::Develop, "Développement")
+                .on_hover_text("Touche D");
         });
     }
 
@@ -205,6 +231,13 @@ impl PhotoApp {
             ui.label(&self.status);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(format!("{} photo(s)", self.catalog.len()));
+                if let Some((done, total)) = self.thumbnails.progress() {
+                    ui.add(
+                        egui::ProgressBar::new(done as f32 / total as f32)
+                            .desired_width(200.0)
+                            .text(format!("Vignettes : {done} / {total}")),
+                    );
+                }
             });
         });
     }
@@ -268,6 +301,38 @@ impl PhotoApp {
         }
     }
 
+    fn photo_grid(&mut self, ui: &mut egui::Ui) {
+        if self.catalog.is_empty() {
+            ui.centered_and_justified(|ui| {
+                ui.label("Aucune photo.\nFichier > Importer des photos…");
+            });
+            return;
+        }
+        match grid::show(ui, &self.catalog, &mut self.thumbnails, self.selected) {
+            Some(GridAction::Select(id)) => self.selected = Some(id),
+            Some(GridAction::Open(id)) => {
+                self.selected = Some(id);
+                self.view = View::Develop;
+            }
+            None => {}
+        }
+    }
+
+    /// Mêmes touches que Lightroom : G pour la grille, D pour développer.
+    fn handle_view_keys(&mut self, ctx: &egui::Context) {
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        ctx.input_mut(|input| {
+            if input.consume_key(Modifiers::NONE, Key::G) {
+                self.view = View::Library;
+            }
+            if input.consume_key(Modifiers::NONE, Key::D) {
+                self.view = View::Develop;
+            }
+        });
+    }
+
     fn photo_view(&self, ui: &mut egui::Ui) {
         ui.centered_and_justified(|ui| match (&self.preview, self.selected) {
             (_, None) => {
@@ -293,7 +358,12 @@ impl eframe::App for PhotoApp {
         if ctx.input_mut(|input| input.consume_shortcut(&IMPORT_SHORTCUT)) {
             self.choose_import_folder(&ctx, frame);
         }
-        self.poll_import();
+        self.poll_import(&ctx);
+        if let Err(e) = self.thumbnails.update(&mut self.catalog) {
+            self.status = format!("Vignettes non enregistrées : {e}");
+        }
+
+        self.handle_view_keys(&ctx);
 
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui, frame));
         if let Some(error) = &self.catalog_error {
@@ -308,14 +378,20 @@ impl eframe::App for PhotoApp {
         egui::Panel::left("library")
             .default_size(240.0)
             .show(ui, |ui| self.library_panel(ui));
-        egui::Panel::right("develop")
-            .default_size(260.0)
-            .show(ui, |ui| self.develop_panel(ui));
-
-        // Après les panneaux : la sélection et les réglages sont à jour.
-        self.update_preview(&ctx);
+        match self.view {
+            View::Library => {
+                egui::CentralPanel::default().show(ui, |ui| self.photo_grid(ui));
+            }
+            View::Develop => {
+                egui::Panel::right("develop")
+                    .default_size(260.0)
+                    .show(ui, |ui| self.develop_panel(ui));
+                // Après les panneaux : la sélection et les réglages sont à jour.
+                self.update_preview(&ctx);
+                egui::CentralPanel::default().show(ui, |ui| self.photo_view(ui));
+            }
+        }
         self.save_when_idle(&ctx);
-        egui::CentralPanel::default().show(ui, |ui| self.photo_view(ui));
     }
 
     fn on_exit(&mut self) {

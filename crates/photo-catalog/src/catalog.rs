@@ -5,11 +5,11 @@ use std::{
 };
 
 use photo_core::DevelopSettings;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 /// Version de la structure du fichier, à augmenter à chaque changement de
 /// tables (avec la conversion correspondante dans `prepare`).
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 #[derive(Debug)]
 pub enum CatalogError {
@@ -47,17 +47,22 @@ impl From<serde_json::Error> for CatalogError {
 
 /// Position de la photo dans le catalogue ouvert. Stable tant qu'il le reste :
 /// rien n'est supprimé.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PhotoId(usize);
 
 #[derive(Clone, Debug)]
 pub struct Photo {
     row_id: i64,
+    has_thumbnail: bool,
     pub path: PathBuf,
     pub settings: DevelopSettings,
 }
 
 impl Photo {
+    pub fn has_thumbnail(&self) -> bool {
+        self.has_thumbnail
+    }
+
     pub fn file_name(&self) -> String {
         self.path
             .file_name()
@@ -98,12 +103,16 @@ impl Catalog {
         prepare(&mut database)?;
         let mut photos = Vec::new();
         {
-            let mut query =
-                database.prepare("SELECT id, path, settings FROM photos ORDER BY id")?;
+            let mut query = database.prepare(
+                "SELECT id, path, settings,
+                        EXISTS (SELECT 1 FROM thumbnails WHERE photo_id = photos.id)
+                 FROM photos ORDER BY id",
+            )?;
             let mut rows = query.query([])?;
             while let Some(row) = rows.next()? {
                 photos.push(Photo {
                     row_id: row.get(0)?,
+                    has_thumbnail: row.get(3)?,
                     path: row.get::<_, String>(1)?.into(),
                     settings: serde_json::from_str(row.get_ref(2)?.as_str().map_err(|e| {
                         rusqlite::Error::FromSqlConversionFailure(
@@ -149,6 +158,7 @@ impl Catalog {
                     })?;
                 added.push(Photo {
                     row_id,
+                    has_thumbnail: false,
                     path,
                     settings: serde_json::from_str(&settings)?,
                 });
@@ -198,6 +208,45 @@ impl Catalog {
         Ok(())
     }
 
+    pub fn photos_without_thumbnail(&self) -> Vec<(PhotoId, PathBuf)> {
+        let photos = self.photos.iter().enumerate();
+        photos
+            .filter(|(_, photo)| !photo.has_thumbnail)
+            .map(|(index, photo)| (PhotoId(index), photo.path.clone()))
+            .collect()
+    }
+
+    /// Enregistre des vignettes au format JPEG.
+    pub fn store_thumbnails(&mut self, created: &[(PhotoId, Vec<u8>)]) -> Result<(), CatalogError> {
+        if created.is_empty() {
+            return Ok(());
+        }
+        let transaction = self.database.transaction()?;
+        {
+            let mut insert = transaction.prepare_cached(
+                "INSERT OR REPLACE INTO thumbnails (photo_id, jpeg) VALUES (?1, ?2)",
+            )?;
+            for (id, jpeg) in created {
+                insert.execute(params![self.photos[id.0].row_id, jpeg])?;
+            }
+        }
+        transaction.commit()?;
+        for (id, _) in created {
+            self.photos[id.0].has_thumbnail = true;
+        }
+        Ok(())
+    }
+
+    /// Lit une vignette enregistrée, au format JPEG.
+    pub fn thumbnail(&self, id: PhotoId) -> Result<Option<Vec<u8>>, CatalogError> {
+        let mut query = self
+            .database
+            .prepare_cached("SELECT jpeg FROM thumbnails WHERE photo_id = ?1")?;
+        Ok(query
+            .query_row([self.photo(id).row_id], |row| row.get(0))
+            .optional()?)
+    }
+
     pub fn len(&self) -> usize {
         self.photos.len()
     }
@@ -215,25 +264,35 @@ impl Catalog {
     }
 }
 
-/// Crée les tables d'un nouveau fichier, ou vérifie la version d'un ancien.
+/// Crée les tables d'un nouveau fichier, ou met à jour celles d'un ancien.
 fn prepare(database: &mut Connection) -> Result<(), CatalogError> {
     let transaction =
         database.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let version: i64 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    match version {
-        0 => {
-            // Réglages en JSON : en ajouter un ne change pas la structure.
-            transaction.execute_batch(
-                "CREATE TABLE photos (
-                     id       INTEGER PRIMARY KEY,
-                     path     TEXT NOT NULL UNIQUE,
-                     settings TEXT NOT NULL
-                 ) STRICT;",
-            )?;
-            transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        }
-        SCHEMA_VERSION => {}
-        _ => return Err(CatalogError::TooRecent),
+    if !(0..=SCHEMA_VERSION).contains(&version) {
+        return Err(CatalogError::TooRecent);
+    }
+    // Chaque étape part de la version précédente : ne pas modifier les anciennes.
+    if version < 1 {
+        // Réglages en JSON : en ajouter un ne change pas la structure.
+        transaction.execute_batch(
+            "CREATE TABLE photos (
+                 id       INTEGER PRIMARY KEY,
+                 path     TEXT NOT NULL UNIQUE,
+                 settings TEXT NOT NULL
+             ) STRICT;",
+        )?;
+    }
+    if version < 2 {
+        transaction.execute_batch(
+            "CREATE TABLE thumbnails (
+                 photo_id INTEGER PRIMARY KEY REFERENCES photos (id) ON DELETE CASCADE,
+                 jpeg     BLOB NOT NULL
+             ) STRICT;",
+        )?;
+    }
+    if version < SCHEMA_VERSION {
+        transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
     transaction.commit()?;
     Ok(())
@@ -334,6 +393,52 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(catalog.photo(PhotoId(0)).settings, expected);
+    }
+
+    #[test]
+    fn thumbnails_survive_reopening() {
+        let file = TestFile::new("thumbnails");
+        let mut catalog = Catalog::open(&file.path()).unwrap();
+        catalog.add(["a.jpg".into(), "b.jpg".into()]).unwrap();
+        assert_eq!(catalog.photos_without_thumbnail().len(), 2);
+        catalog
+            .store_thumbnails(&[(PhotoId(1), b"jpeg".to_vec())])
+            .unwrap();
+        drop(catalog);
+
+        let catalog = Catalog::open(&file.path()).unwrap();
+        let missing = catalog.photos_without_thumbnail();
+        assert_eq!(missing, [(PhotoId(0), "a.jpg".into())]);
+        assert_eq!(catalog.thumbnail(PhotoId(0)).unwrap(), None);
+        assert_eq!(catalog.thumbnail(PhotoId(1)).unwrap().unwrap(), b"jpeg");
+    }
+
+    #[test]
+    fn version_1_catalog_is_upgraded_without_loss() {
+        let file = TestFile::new("upgrade");
+        std::fs::create_dir_all(file.path().parent().unwrap()).unwrap();
+        Connection::open(file.path())
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE photos (
+                     id       INTEGER PRIMARY KEY,
+                     path     TEXT NOT NULL UNIQUE,
+                     settings TEXT NOT NULL
+                 ) STRICT;
+                 INSERT INTO photos (path, settings) VALUES ('a.jpg', '{\"contrast\":12.0}');
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        let mut catalog = Catalog::open(&file.path()).unwrap();
+        assert_eq!(catalog.photo(PhotoId(0)).settings.contrast, 12.0);
+        catalog.store_thumbnails(&[(PhotoId(0), vec![1])]).unwrap();
+        drop(catalog);
+        assert!(
+            Catalog::open(&file.path())
+                .unwrap()
+                .photo(PhotoId(0))
+                .has_thumbnail()
+        );
     }
 
     #[test]
