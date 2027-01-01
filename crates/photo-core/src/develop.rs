@@ -1,8 +1,13 @@
 use image::{Rgb32FImage, RgbImage};
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 
 /// Réglages de développement. La valeur par défaut laisse l'image intacte.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+///
+/// Les noms des champs sont enregistrés dans le catalogue : en renommer un
+/// ferait perdre sa valeur. Un champ absent prend sa valeur par défaut.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DevelopSettings {
     /// En diaphragmes (EV) : +1 double la lumière.
     pub exposure: f32,

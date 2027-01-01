@@ -1,7 +1,7 @@
 use std::{io, path::PathBuf};
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
-use photo_catalog::{Catalog, PhotoId, ScanResult, scan_folder};
+use photo_catalog::{Catalog, CatalogError, PhotoId, ScanResult, scan_folder};
 use photo_core::{DecodeError, DevelopSettings, LinearImage, LoadedPhoto, load_preview, render};
 
 use crate::task::{Poll, Task};
@@ -28,6 +28,10 @@ struct ReadyPreview {
 
 pub struct PhotoApp {
     catalog: Catalog,
+    /// Renseigné si rien ne peut être enregistré pendant cette session.
+    catalog_error: Option<String>,
+    /// Évite de réessayer en boucle une sauvegarde qui échoue.
+    save_failed: bool,
     selected: Option<PhotoId>,
     preview: Preview,
     import: Option<Task<io::Result<ScanResult>>>,
@@ -36,11 +40,21 @@ pub struct PhotoApp {
 
 impl PhotoApp {
     /// `initial_folder` : dossier à importer dès l'ouverture.
-    pub fn new(cc: &eframe::CreationContext<'_>, initial_folder: Option<PathBuf>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        initial_folder: Option<PathBuf>,
+    ) -> Result<Self, CatalogError> {
         cc.egui_ctx.set_theme(egui::Theme::Dark);
+        let (catalog, catalog_error) = match open_catalog() {
+            Ok(catalog) => (catalog, None),
+            // Le fichier en cause est laissé intact.
+            Err(e) => (Catalog::in_memory()?, Some(e.to_string())),
+        };
         let mut app = Self {
-            catalog: Catalog::default(),
-            selected: None,
+            selected: catalog.id_at(0),
+            catalog,
+            catalog_error,
+            save_failed: false,
             preview: Preview::Empty,
             import: None,
             status: "Prêt".to_owned(),
@@ -48,7 +62,7 @@ impl PhotoApp {
         if let Some(folder) = initial_folder {
             app.start_import(&cc.egui_ctx, folder);
         }
-        app
+        Ok(app)
     }
 
     fn choose_import_folder(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
@@ -77,20 +91,39 @@ impl PhotoApp {
             Poll::Done(Err(e)) => format!("Import impossible : {e}"),
             Poll::Done(Ok(scan)) => {
                 let found = scan.photos.len();
-                let added = self.catalog.add(scan.photos);
-                let mut status = format!("{added} photo(s) ajoutée(s)");
-                if found > added {
-                    status += &format!(", {} déjà présente(s)", found - added);
+                match self.catalog.add(scan.photos) {
+                    Err(e) => format!("Import impossible : {e}"),
+                    Ok(added) => {
+                        let mut status = format!("{added} photo(s) ajoutée(s)");
+                        if found > added {
+                            status += &format!(", {} déjà présente(s)", found - added);
+                        }
+                        if scan.skipped > 0 {
+                            status += &format!(", {} élément(s) illisible(s)", scan.skipped);
+                        }
+                        status
+                    }
                 }
-                if scan.skipped > 0 {
-                    status += &format!(", {} élément(s) illisible(s)", scan.skipped);
-                }
-                status
             }
         };
         self.import = None;
         if self.selected.is_none() {
             self.selected = self.catalog.id_at(0);
+        }
+    }
+
+    /// Enregistre les réglages dès que la souris est relâchée, et non à chaque
+    /// étape du déplacement d'un curseur.
+    fn save_when_idle(&mut self, ctx: &egui::Context) {
+        if self.save_failed
+            || !self.catalog.has_unsaved_changes()
+            || ctx.input(|input| input.pointer.any_down())
+        {
+            return;
+        }
+        if let Err(e) = self.catalog.save() {
+            self.save_failed = true;
+            self.status = format!("Réglages non enregistrés : {e}");
         }
     }
 
@@ -216,7 +249,7 @@ impl PhotoApp {
             ui.colored_label(ui.visuals().warn_fg_color, warning);
         }
         let ready = ready.is_some();
-        let settings = &mut self.catalog.photo_mut(id).settings;
+        let mut settings = self.catalog.photo(id).settings;
         ui.add_enabled_ui(ready, |ui| {
             ui.label("Exposition");
             ui.add(egui::Slider::new(&mut settings.exposure, -5.0..=5.0).fixed_decimals(2));
@@ -226,9 +259,13 @@ impl PhotoApp {
             ui.add(egui::Slider::new(&mut settings.saturation, -100.0..=100.0).fixed_decimals(0));
             ui.add_space(8.0);
             if ui.button("Réinitialiser").clicked() {
-                *settings = DevelopSettings::default();
+                settings = DevelopSettings::default();
             }
         });
+        if settings != self.catalog.photo(id).settings {
+            self.catalog.set_settings(id, settings);
+            self.save_failed = false;
+        }
     }
 
     fn photo_view(&self, ui: &mut egui::Ui) {
@@ -259,6 +296,14 @@ impl eframe::App for PhotoApp {
         self.poll_import();
 
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui, frame));
+        if let Some(error) = &self.catalog_error {
+            egui::Panel::top("catalog_error").show(ui, |ui| {
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    format!("Rien ne sera enregistré pendant cette session ({error})"),
+                );
+            });
+        }
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::Panel::left("library")
             .default_size(240.0)
@@ -269,8 +314,29 @@ impl eframe::App for PhotoApp {
 
         // Après les panneaux : la sélection et les réglages sont à jour.
         self.update_preview(&ctx);
+        self.save_when_idle(&ctx);
         egui::CentralPanel::default().show(ui, |ui| self.photo_view(ui));
     }
+
+    fn on_exit(&mut self) {
+        // Dernière chance ; la fenêtre est fermée, l'erreur ne peut qu'être tracée.
+        if let Err(e) = self.catalog.save() {
+            eprintln!("Réglages non enregistrés : {e}");
+        }
+    }
+}
+
+/// `%LOCALAPPDATA%\editeur-photo\catalogue.db`, sauf si la variable
+/// d'environnement `EDITEUR_PHOTO_CATALOGUE` désigne un autre fichier.
+fn open_catalog() -> Result<Catalog, CatalogError> {
+    let file = match std::env::var_os("EDITEUR_PHOTO_CATALOGUE") {
+        Some(file) => PathBuf::from(file),
+        None => dirs::data_local_dir()
+            .ok_or_else(|| CatalogError::Folder(io::ErrorKind::NotFound.into()))?
+            .join("editeur-photo")
+            .join("catalogue.db"),
+    };
+    Catalog::open(&file)
 }
 
 fn render_color_image(source: &LinearImage, settings: &DevelopSettings) -> egui::ColorImage {
